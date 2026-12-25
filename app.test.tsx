@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { cleanup, fireEvent, act } from "@testing-library/react";
+import { cleanup, fireEvent, act, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ExperimentalEnvironment, ExperimentalThread } from "@get-bb/plugin-sdk/app";
 
@@ -12,6 +12,11 @@ async function mount({
   branch = "task",
   status = "idle",
   skill = true,
+  skillName = "merge",
+  registeredName = "merge",
+  dirty = false,
+  ahead = 1,
+  unavailable = false,
   card = false,
 } = {}) {
   const app = await loadPluginApp(() => import("./app"));
@@ -30,7 +35,7 @@ async function mount({
   const commands = vi.fn(async () => ({
     commands: [
       {
-        name: "merge",
+        name: registeredName,
         origin: skill ? ("project" as const) : ("user" as const),
         source: "skill" as const,
         argumentHint: null,
@@ -56,11 +61,30 @@ async function mount({
   }
 
   const slot = renderSlot({ component: card ? item.card!.component : Banner }, context, {
+    settings: { skillName },
+    rpc: {
+      workspaceStatus: () =>
+        unavailable
+          ? { outcome: "unavailable" }
+          : {
+              outcome: "available",
+              workspace: {
+                branch: { currentBranch: branch },
+                workingTree: { hasUncommittedChanges: dirty },
+                mergeBase: { mergeBaseBranch: "refs/heads/" + base, aheadCount: ahead },
+              },
+            },
+    },
     threads: { thread: { status: "ready", thread } },
     environments: { repo: { status: "ready", environment } },
     sdk: { projects: { commands }, threads: { send } },
   });
-  await act(async () => {});
+  if (skill && registeredName === skillName && branch && base && branch !== base) {
+    await slot.findByText("Merge → " + base);
+    await waitFor(() => expect(slot.container.innerHTML).not.toContain("Checking Git status"));
+  } else {
+    await act(async () => {});
+  }
   return { slot, send, commands };
 }
 
@@ -77,6 +101,10 @@ it.each([
     })
   );
   const button = slot.getByRole("button", { name: "Merge → " + base });
+  expect(slot.inspection.rpcCalls).toContainEqual({
+    method: "workspaceStatus",
+    input: { environmentId: "repo", mergeBaseBranch: "refs/heads/" + base },
+  });
   fireEvent.click(button);
   fireEvent.click(button);
   expect(send).toHaveBeenCalledTimes(1);
@@ -113,6 +141,50 @@ it.each([
   expect(slot.inspection.sdkCalls.map((call) => call.method)).toEqual(["projects.commands", "threads.send"]);
 });
 
+it.each([{ ahead: 0 }, { unavailable: true }])(
+  "disables an empty or unknown comparison %o",
+  async (options) => {
+    const { slot, send } = await mount(options);
+    const button = slot.getByRole("button");
+    expect(button.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(button);
+    expect(send).not.toHaveBeenCalled();
+  }
+);
+
+it.each([0, 2])("marks the commit step with %i commits ahead", async (ahead) => {
+  const { slot, send } = await mount({
+    ahead,
+    dirty: true,
+    skillName: "integrate",
+    registeredName: "integrate",
+  });
+  const button = slot.getByRole("button");
+  expect(slot.getByLabelText("Commit changes first")).toBeTruthy();
+  expect(button.title).toContain("Commit changes and merge");
+  fireEvent.click(button);
+  expect(send).toHaveBeenCalledWith(
+    expect.objectContaining({
+      input: [
+        expect.objectContaining({
+          text: expect.stringMatching(/^\$integrate .*commit step/),
+          mentions: [
+            expect.objectContaining({
+              end: "$integrate".length,
+              resource: expect.objectContaining({ name: "integrate", label: "integrate" }),
+            }),
+          ],
+        }),
+      ],
+    })
+  );
+});
+
+it("never substitutes merge for a missing configured skill", async () => {
+  const { slot } = await mount({ skillName: "integrate", registeredName: "merge" });
+  expect(slot.queryByRole("button")).toBeNull();
+});
+
 it("reports a refused start and re-enables the action", async () => {
   const { slot, send } = await mount();
   const error = new Error("Busy");
@@ -125,9 +197,10 @@ it("reports a refused start and re-enables the action", async () => {
   expect(button.hasAttribute("disabled")).toBe(false);
 });
 
-it("shows the same action in a wide pane", async () => {
-  const { slot } = await mount({ card: true });
+it("shows the commit step in the wide pane too", async () => {
+  const { slot } = await mount({ card: true, dirty: true, ahead: 0 });
   expect(slot.getByText("Merge → main")).toBeTruthy();
+  expect(slot.getByLabelText("Commit changes first")).toBeTruthy();
 });
 
 it("does not interrupt a running thread", async () => {
