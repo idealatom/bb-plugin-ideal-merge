@@ -79,13 +79,20 @@ async function mount({
     environments: { repo: { status: "ready", environment } },
     sdk: { projects: { commands }, threads: { send } },
   });
-  if (skill && registeredName === skillName && branch && base && branch !== base) {
+  if (skill && registeredName === skillName && branch && base && branch !== base && status === "idle") {
+    await waitFor(() => expect(slot.inspection.rpcCalls).toHaveLength(1));
+  }
+  if (slot.inspection.rpcCalls.length && !unavailable && (dirty || ahead > 0)) {
     await slot.findByText("Merge → " + base);
-    await waitFor(() => expect(slot.container.innerHTML).not.toContain("Checking Git status"));
   } else {
     await act(async () => {});
   }
-  return { slot, send, commands };
+  async function updateGit(count: number, hasChanges = false) {
+    ahead = count;
+    dirty = hasChanges;
+    await slot.behavior.experimental_invalidateRpc(null, "bb--git");
+  }
+  return { slot, send, commands, updateGit };
 }
 
 it.each([
@@ -106,6 +113,7 @@ it.each([
     input: { environmentId: "repo", mergeBaseBranch: "refs/heads/" + base },
   });
   fireEvent.click(button);
+  expect(slot.queryByRole("button")).toBeNull();
   fireEvent.click(button);
   expect(send).toHaveBeenCalledTimes(1);
   expect(send).toHaveBeenCalledWith({
@@ -141,13 +149,26 @@ it.each([
   expect(slot.inspection.sdkCalls.map((call) => call.method)).toEqual(["projects.commands", "threads.send"]);
 });
 
-it.each([{ ahead: 0 }, { unavailable: true }])(
-  "disables an empty or unknown comparison %o",
+it.each([false, true])("follows commits and hides after merge (card=%s)", async (card) => {
+  const { slot, send, updateGit } = await mount({ ahead: 0, card });
+  expect(slot.container.textContent).toBe("");
+  await updateGit(0, true);
+  await slot.findByLabelText("Commit changes first");
+  await updateGit(1);
+  await slot.findByText("Merge → main");
+  await waitFor(() => expect(slot.queryByLabelText("Commit changes first")).toBeNull());
+  await updateGit(0);
+  await waitFor(() => expect(slot.container.textContent).toBe(""));
+  expect(slot.inspection.rpcCalls).toHaveLength(4);
+  expect(send).not.toHaveBeenCalled();
+});
+
+it.each([{ unavailable: true }, { status: "active" }, { ahead: 0 }, { card: true, ahead: 0 }])(
+  "hides the action when it cannot run %o",
   async (options) => {
     const { slot, send } = await mount(options);
-    const button = slot.getByRole("button");
-    expect(button.hasAttribute("disabled")).toBe(true);
-    fireEvent.click(button);
+    expect(slot.queryByRole("button")).toBeNull();
+    expect(slot.queryByText("Merge → main")).toBeNull();
     expect(send).not.toHaveBeenCalled();
   }
 );
@@ -185,7 +206,7 @@ it("never substitutes merge for a missing configured skill", async () => {
   expect(slot.queryByRole("button")).toBeNull();
 });
 
-it("reports a refused start and re-enables the action", async () => {
+it("reports a refused start and shows the action again", async () => {
   const { slot, send } = await mount();
   const error = new Error("Busy");
   send.mockRejectedValueOnce(error);
@@ -194,19 +215,13 @@ it("reports a refused start and re-enables the action", async () => {
     fireEvent.click(button);
   });
   expect(slot.inspection.experimental_errorToasts).toMatchObject([{ error }]);
-  expect(button.hasAttribute("disabled")).toBe(false);
+  expect(slot.getByRole("button", { name: "Merge → main" })).toBeTruthy();
 });
 
 it("shows the commit step in the wide pane too", async () => {
   const { slot } = await mount({ card: true, dirty: true, ahead: 0 });
   expect(slot.getByText("Merge → main")).toBeTruthy();
   expect(slot.getByLabelText("Commit changes first")).toBeTruthy();
-});
-
-it("does not interrupt a running thread", async () => {
-  const { slot, send } = await mount({ status: "active" });
-  fireEvent.click(slot.getByRole("button"));
-  expect(send).not.toHaveBeenCalled();
 });
 
 it.each([{ branch: "main" }, { branch: "" }, { base: "" }, { skill: false }])(

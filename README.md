@@ -22,7 +22,7 @@ One click sends a skill mention (by default, `$merge` for Codex or `/merge` for 
 
 The built-in Git plugin compares the branch to the local default branch. With new commits, the button is active. With uncommitted changes, the button shows a commit icon **─○─** and asks the agent to commit the thread's changes first, even with zero new commits.
 
-The button is disabled when there is nothing to merge, the agent is busy, or the Git comparison is pending or unavailable. Hover for the reason. It stays hidden on the default branch, on detached HEAD, in archived threads, and when bb cannot resolve the branches or the configured project skill.
+The button only appears when the agent is idle, the configured project skill is available, and Git confirms there are new commits or uncommitted changes on a non-default branch. It disappears after a merge leaves the branch clean with no new commits.
 
 ## Development
 

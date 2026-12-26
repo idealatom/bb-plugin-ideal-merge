@@ -38,7 +38,7 @@ function useTarget({ threadId, environment }: Context) {
   if (
     typeof skill !== "string" ||
     !skill ||
-    !thread ||
+    thread?.status !== "idle" ||
     thread.archivedAt ||
     !repo?.isGitRepo ||
     repo.unavailableLabel ||
@@ -55,7 +55,6 @@ function useTarget({ threadId, environment }: Context) {
     source: repo.branchName,
     provider: thread.providerId,
     environmentId: repo.id,
-    idle: thread.status === "idle",
   };
 }
 
@@ -89,53 +88,44 @@ function useVisible(context: Context) {
     return () => controller.abort();
   }, [sdk, projectId, environmentId, provider, key, skill]);
 
-  return target !== null && available === key;
+  return useReadyTarget(available === key ? target : null, "watch") !== null;
 }
 
-function Merge({ context, card = false }: { context: Context; card?: boolean }) {
-  const target = useTarget(context);
-  if (!target) return null;
-  return <MergeButton threadId={context.threadId} target={target} card={card} />;
-}
-
-function MergeButton({
-  threadId,
-  target,
-  card,
-}: {
-  threadId: string;
-  target: NonNullable<ReturnType<typeof useTarget>>;
-  card: boolean;
-}) {
-  const sdk = useSdk();
-  const [sending, setSending] = useState(false);
-  const { base, source, provider, idle, skill, environmentId } = target;
-  const mergeBaseBranch = "refs/heads/" + base;
-  const { data, error, isFetching, isLoading } = useRpcQuery({
+// Only the visibility hook watches Git. Mounting an action must not trigger another fetch.
+function useReadyTarget(target: ReturnType<typeof useTarget>, mode: "watch" | "read") {
+  const mergeBaseBranch = target ? "refs/heads/" + target.base : "";
+  const { data, error, isFetching } = useRpcQuery({
     pluginId: "bb--git",
     contract: git,
     method: "workspaceStatus",
-    input: { environmentId, mergeBaseBranch },
+    enabled: mode === "watch" && target !== null,
+    input: { environmentId: target?.environmentId ?? "", mergeBaseBranch },
   });
   const repo = data?.workspace;
-  const dirty = repo?.workingTree.hasUncommittedChanges;
-  function blockedReason() {
-    if (sending || !idle) return "Wait for this thread to finish";
-    if (isLoading || isFetching) return "Checking Git status…";
-    if (
-      error ||
-      data?.outcome !== "available" ||
-      repo?.branch.currentBranch !== source ||
-      repo.mergeBase?.mergeBaseBranch !== mergeBaseBranch
-    )
-      return "Cannot compare with local " + base;
-    if (!dirty && repo.mergeBase.aheadCount === 0) return "No new commits or changes to merge into " + base;
+  if (
+    !target ||
+    isFetching ||
+    error ||
+    data?.outcome !== "available" ||
+    repo?.branch.currentBranch !== target.source ||
+    repo.mergeBase?.mergeBaseBranch !== mergeBaseBranch
+  ) {
     return null;
   }
-  const reason = blockedReason();
-  const disabled = reason !== null;
+  const dirty = repo.workingTree.hasUncommittedChanges;
+  return dirty || repo.mergeBase.aheadCount > 0 ? { ...target, dirty } : null;
+}
+
+function Merge({ context, card = false }: { context: Context; card?: boolean }) {
+  const sdk = useSdk();
+  const [sending, setSending] = useState(false);
+  const target = useReadyTarget(useTarget(context), "read");
+  if (!target || sending) return null;
+
+  const { threadId } = context;
+  const { base, source, provider, skill, dirty } = target;
   const label = "Merge → " + base;
-  const title = reason ?? (dirty ? "Commit changes and merge" : "Merge") + " with project skill " + skill;
+  const title = (dirty ? "Commit changes and merge" : "Merge") + " with project skill " + skill;
   const commitIcon = dirty && (
     <svg
       role="img"
@@ -154,7 +144,6 @@ function MergeButton({
   );
 
   async function send() {
-    if (disabled) return;
     setSending(true);
     const trigger = provider === "codex" ? "$" : "/";
     const command = trigger + skill;
@@ -207,7 +196,6 @@ function MergeButton({
         label={label}
         trailing={commitIcon}
         title={title}
-        disabled={disabled}
         onClick={send}
       />
     );
@@ -216,9 +204,8 @@ function MergeButton({
     <button
       type="button"
       title={title}
-      disabled={disabled}
       onClick={send}
-      className="inline-flex shrink-0 items-center gap-1 rounded border border-border px-1.5 py-0.5 text-xs hover:bg-state-hover disabled:opacity-50"
+      className="inline-flex shrink-0 items-center gap-1 rounded border border-border px-1.5 py-0.5 text-xs hover:bg-state-hover"
     >
       {commitIcon}
       <Icon name="GitMerge" className="size-3" />
