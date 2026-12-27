@@ -1,4 +1,4 @@
-# Merge for bb
+# Ideal Merge
 
 **Merge → main** runs your project's `merge` skill in the current [bb](https://getbb.app) thread. Without that skill, it asks the agent to merge in plain text. The agent keeps the conversation context and your draft stays untouched.
 
@@ -9,12 +9,12 @@
 Requires bb 0.52 or later.
 
 ```sh
-bb plugin install https://github.com/idealatom/bb-plugin-merge
+bb plugin install https://github.com/idealatom/bb-plugin-ideal-merge
 ```
 
 Open a feature branch in a trusted project. To control how the agent merges, add a project-level skill, for example `.agents/skills/merge/SKILL.md`. The plugin ships no skill of its own.
 
-In **Settings → Installed plugins → Merge → Merge skill**, enter the skill name without `/` or `$`. The default is `merge`. This setting applies to all projects. Each project supplies its own implementation of the selected skill.
+In **Settings → Installed plugins → Ideal Merge → Merge skill**, enter the skill name without `/` or `$`. The default is `merge`. This setting applies to all projects. Each project supplies its own implementation of the selected skill.
 
 ## Use
 
@@ -26,6 +26,8 @@ What one click sends depends on the project:
 - **The project has no such skill:** a short text request, such as `Merge the current branch "task" into the default branch "main".` With uncommitted changes, it asks the agent to commit this thread's changes first. The project's rules decide the rest. The button's tooltip says that the skill is missing.
 
 The agent works with the thread's existing permissions. The plugin itself runs no Git commands.
+
+Claude Code reads the project's skills when its session starts. If the skill was added while the thread was already running, the agent may not recognize the call. Run `bb thread stop <thread-id>` once, then click the button again.
 
 The built-in Git plugin compares the branch to the local default branch. With new commits, the button is active. With uncommitted changes, the button shows a commit icon **─○─**, even with zero new commits.
 
