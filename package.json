@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-merge",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "type": "module",
   "private": true,
   "keywords": ["bb-plugin", "git", "merge"],
@@ -11,7 +11,7 @@
   },
   "bb": {
     "name": "Merge",
-    "description": "Run your project's merge skill in the current thread from the Git context bar.",
+    "description": "Run your project's merge skill, or ask the agent to merge, from the Git context bar.",
     "branding": { "icon": "GitMerge" },
     "server": "./server.ts",
     "app": "./app.tsx",

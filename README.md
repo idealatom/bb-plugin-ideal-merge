@@ -1,6 +1,8 @@
 # Merge for bb
 
-**Merge → main** starts your project's `merge` skill in the current [bb](https://getbb.app) thread. The agent keeps the conversation context and your draft stays untouched.
+**Merge → main** runs your project's `merge` skill in the current [bb](https://getbb.app) thread. Without that skill, it asks the agent to merge in plain text. The agent keeps the conversation context and your draft stays untouched.
+
+> **Push and deployment are up to your project.** The button adds no limits of its own. If the project's skill or rules say that a merge includes a push or a deployment, one click can lead to both. Review them before you use the button.
 
 ## Install
 
@@ -10,7 +12,7 @@ Requires bb 0.52 or later.
 bb plugin install https://github.com/idealatom/bb-plugin-merge
 ```
 
-Open a feature branch in a trusted project that exposes a project-level skill to your agent, for example through `.agents/skills/merge/SKILL.md`. The plugin ships no skill of its own.
+Open a feature branch in a trusted project. To control how the agent merges, add a project-level skill, for example `.agents/skills/merge/SKILL.md`. The plugin ships no skill of its own.
 
 In **Settings → Installed plugins → Merge → Merge skill**, enter the skill name without `/` or `$`. The default is `merge`. This setting applies to all projects. Each project supplies its own implementation of the selected skill.
 
@@ -18,11 +20,16 @@ In **Settings → Installed plugins → Merge → Merge skill**, enter the skill
 
 Click **Merge → branch** on the right of the Git context bar above the composer. In wide panes, bb puts the action in the thread context card. The label uses the environment's default branch, independent of the diff comparison.
 
-One click sends a skill mention (by default, `$merge` for Codex or `/merge` for Claude Code) and the source and target branch names. It asks the agent to run the full local workflow, stop on a missing skill or branch mismatch, and skip push and deployment. The agent works with the thread's existing permissions. Review your project's skill before using it. The plugin itself runs no Git commands.
+What one click sends depends on the project:
 
-The built-in Git plugin compares the branch to the local default branch. With new commits, the button is active. With uncommitted changes, the button shows a commit icon **─○─** and asks the agent to commit the thread's changes first, even with zero new commits.
+- **The project has the skill:** only the skill call, by default `$merge` for Codex or `/merge` for other agents. The skill decides everything else: the target branch, commits, checks, push and deployment.
+- **The project has no such skill:** a short text request, such as `Merge the current branch "task" into the default branch "main".` With uncommitted changes, it asks the agent to commit this thread's changes first. The project's rules decide the rest. The button's tooltip says that the skill is missing.
 
-The button only appears when the agent is idle, the configured project skill is available, and Git confirms there are new commits or uncommitted changes on a non-default branch. It disappears after a merge leaves the branch clean with no new commits.
+The agent works with the thread's existing permissions. The plugin itself runs no Git commands.
+
+The built-in Git plugin compares the branch to the local default branch. With new commits, the button is active. With uncommitted changes, the button shows a commit icon **─○─**, even with zero new commits.
+
+The button only appears when the agent is idle, bb has confirmed whether the project has the skill, and Git confirms there are new commits or uncommitted changes on a non-default branch. While the skill list loads or if it fails to load, the button stays hidden, so a text request never replaces an existing skill. It disappears after a merge leaves the branch clean with no new commits.
 
 ## Development
 

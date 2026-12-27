@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import {
@@ -14,6 +14,7 @@ import {
   useSettings,
   type ExperimentalThreadContextSegmentInput as Context,
 } from "@get-bb/plugin-sdk/app";
+import { contract } from "./contracts";
 
 const git = defineRpcContract({
   workspaceStatus: {
@@ -31,7 +32,7 @@ const git = defineRpcContract({
   },
 });
 
-function useTarget({ threadId, environment }: Context) {
+function useTarget({ projectId, threadId, environment }: Context) {
   const skill = useSettings().values?.skillName;
   const { thread } = useThread(threadId);
   const { environment: repo } = useEnvironment(environment?.id ?? "");
@@ -50,6 +51,7 @@ function useTarget({ threadId, environment }: Context) {
   }
   // The Git diff picker can point at an arbitrary ref or even a commit.
   return {
+    projectId,
     skill,
     base: repo.defaultBranch,
     source: repo.branchName,
@@ -58,52 +60,37 @@ function useTarget({ threadId, environment }: Context) {
   };
 }
 
-function useVisible(context: Context) {
-  const sdk = useSdk();
-  const target = useTarget(context);
-  const { projectId } = context;
-  const environmentId = target?.environmentId;
-  const provider = target?.provider;
-  const skill = target?.skill;
-  const key = JSON.stringify([projectId, environmentId, provider, target?.source, skill]);
-  const [available, setAvailable] = useState<string>();
-
-  useEffect(() => {
-    setAvailable(undefined);
-    if (!environmentId || !provider) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    sdk.projects
-      .commands({ projectId, environmentId, provider, signal })
-      .then(({ commands }) => {
-        if (
-          !signal.aborted &&
-          commands.some((c) => c.name === skill && c.source === "skill" && c.origin === "project")
-        )
-          setAvailable(key);
-      })
-      .catch((error) => {
-        if (!signal.aborted) console.warn("Merge skill lookup failed", error);
-      });
-    return () => controller.abort();
-  }, [sdk, projectId, environmentId, provider, key, skill]);
-
-  return useReadyTarget(available === key ? target : null, "watch") !== null;
-}
-
-// Only the visibility hook watches Git. Mounting an action must not trigger another fetch.
+// Only the visibility hook fetches. Mounting an action must not trigger another fetch.
 function useReadyTarget(target: ReturnType<typeof useTarget>, mode: "watch" | "read") {
+  const enabled = mode === "watch" && target !== null;
+  const environmentId = target?.environmentId ?? "";
   const mergeBaseBranch = target ? "refs/heads/" + target.base : "";
+  const lookup = useRpcQuery({
+    contract,
+    method: "hasProjectSkill",
+    enabled,
+    input: {
+      projectId: target?.projectId ?? "",
+      environmentId,
+      provider: target?.provider ?? "",
+      name: target?.skill ?? "",
+      branch: target?.source ?? "",
+    },
+  });
   const { data, error, isFetching } = useRpcQuery({
     pluginId: "bb--git",
     contract: git,
     method: "workspaceStatus",
-    enabled: mode === "watch" && target !== null,
-    input: { environmentId: target?.environmentId ?? "", mergeBaseBranch },
+    enabled,
+    input: { environmentId, mergeBaseBranch },
   });
   const repo = data?.workspace;
   if (
     !target ||
+    // A pending or failed lookup is not a missing skill: a text request would bypass it.
+    lookup.isFetching ||
+    lookup.error ||
+    lookup.data === undefined ||
     isFetching ||
     error ||
     data?.outcome !== "available" ||
@@ -113,7 +100,11 @@ function useReadyTarget(target: ReturnType<typeof useTarget>, mode: "watch" | "r
     return null;
   }
   const dirty = repo.workingTree.hasUncommittedChanges;
-  return dirty || repo.mergeBase.aheadCount > 0 ? { ...target, dirty } : null;
+  return dirty || repo.mergeBase.aheadCount > 0 ? { ...target, dirty, hasSkill: lookup.data } : null;
+}
+
+function useVisible(context: Context) {
+  return useReadyTarget(useTarget(context), "watch") !== null;
 }
 
 function Merge({ context, card = false }: { context: Context; card?: boolean }) {
@@ -123,9 +114,13 @@ function Merge({ context, card = false }: { context: Context; card?: boolean }) 
   if (!target || sending) return null;
 
   const { threadId } = context;
-  const { base, source, provider, skill, dirty } = target;
+  const { base, source, provider, skill, hasSkill, dirty } = target;
   const label = "Merge → " + base;
-  const title = (dirty ? "Commit changes and merge" : "Merge") + " with project skill " + skill;
+  const title =
+    (dirty ? "Uncommitted changes. " : "") +
+    (hasSkill
+      ? "Run project skill " + skill
+      : "No project skill " + skill + ". Send the agent a plain text merge request");
   const commitIcon = dirty && (
     <svg
       role="img"
@@ -147,6 +142,9 @@ function Merge({ context, card = false }: { context: Context; card?: boolean }) 
     setSending(true);
     const trigger = provider === "codex" ? "$" : "/";
     const command = trigger + skill;
+    const request =
+      (dirty ? "Commit this thread's changes first, then merge" : "Merge") +
+      ` the current branch "${source}" into the default branch "${base}".`;
     try {
       await sdk.threads.send({
         threadId,
@@ -154,36 +152,29 @@ function Merge({ context, card = false }: { context: Context; card?: boolean }) 
         input: [
           {
             type: "text",
-            text:
-              command +
-              " Run the full selected project skill for this thread. " +
-              (dirty ? "Include the commit step for this thread's changes. " : "") +
-              "Merge " +
-              JSON.stringify(source) +
-              " into the local " +
-              JSON.stringify(base) +
-              " branch. If the skill is missing, the branch changed or the target disagrees, stop. " +
-              "No push or deployment. Reply in the language of this thread.",
-            mentions: [
-              {
-                start: 0,
-                end: command.length,
-                resource: {
-                  kind: "command",
-                  name: skill,
-                  label: skill,
-                  origin: "project",
-                  source: "skill",
-                  trigger,
-                  argumentHint: null,
-                },
-              },
-            ],
+            text: hasSkill ? command : request,
+            mentions: hasSkill
+              ? [
+                  {
+                    start: 0,
+                    end: command.length,
+                    resource: {
+                      kind: "command",
+                      name: skill,
+                      label: skill,
+                      origin: "project",
+                      source: "skill",
+                      trigger,
+                      argumentHint: null,
+                    },
+                  },
+                ]
+              : [],
           },
         ],
       });
     } catch (error) {
-      showError({ error, fallbackMessage: "Could not start skill " + skill });
+      showError({ error, fallbackMessage: "Could not start the merge" });
     } finally {
       setSending(false);
     }

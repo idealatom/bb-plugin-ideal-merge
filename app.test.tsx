@@ -2,7 +2,10 @@
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { cleanup, fireEvent, act, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import type { BbPluginApi, PluginRpcHandlers } from "@get-bb/plugin-sdk";
 import type { ExperimentalEnvironment, ExperimentalThread } from "@get-bb/plugin-sdk/app";
+import type { contract } from "./contracts";
+import register from "./server";
 
 afterEach(cleanup);
 
@@ -17,6 +20,7 @@ async function mount({
   dirty = false,
   ahead = 1,
   unavailable = false,
+  lookup = "ready" as "ready" | "pending" | "failed",
   card = false,
 } = {}) {
   const app = await loadPluginApp(() => import("./app"));
@@ -32,18 +36,29 @@ async function mount({
     mergeBaseBranch: "compare-only",
   } as ExperimentalEnvironment;
   const send = vi.fn(() => new Promise<never>(() => {}));
-  const commands = vi.fn(async () => ({
-    commands: [
-      {
-        name: registeredName,
-        origin: skill ? ("project" as const) : ("user" as const),
-        source: "skill" as const,
-        argumentHint: null,
-        description: null,
-        submitOnSelect: false,
-      },
-    ],
-  }));
+  const commands = vi.fn(async () => {
+    if (lookup === "pending") await new Promise(() => {});
+    if (lookup === "failed") throw new Error("Host offline");
+    return {
+      commands: [
+        {
+          name: registeredName,
+          origin: skill ? ("project" as const) : ("user" as const),
+          source: "skill" as const,
+          argumentHint: null,
+          description: null,
+          submitOnSelect: false,
+        },
+      ],
+    };
+  });
+  // The real server handler answers the lookup, so its skill filter is covered too.
+  let server!: PluginRpcHandlers<typeof contract>;
+  register({
+    settings: { define: vi.fn() },
+    rpc: { register: (_: unknown, handlers: typeof server) => (server = handlers) },
+    sdk: { projects: { commands } },
+  } as unknown as BbPluginApi);
 
   function Banner() {
     const Action = item.banner!.action!;
@@ -63,6 +78,8 @@ async function mount({
   const slot = renderSlot({ component: card ? item.card!.component : Banner }, context, {
     settings: { skillName },
     rpc: {
+      hasProjectSkill: (input: unknown) =>
+        server.hasProjectSkill(input as Parameters<typeof server.hasProjectSkill>[0]),
       workspaceStatus: () =>
         unavailable
           ? { outcome: "unavailable" }
@@ -77,12 +94,11 @@ async function mount({
     },
     threads: { thread: { status: "ready", thread } },
     environments: { repo: { status: "ready", environment } },
-    sdk: { projects: { commands }, threads: { send } },
+    sdk: { threads: { send } },
   });
-  if (skill && registeredName === skillName && branch && base && branch !== base && status === "idle") {
-    await waitFor(() => expect(slot.inspection.rpcCalls).toHaveLength(1));
-  }
-  if (slot.inspection.rpcCalls.length && !unavailable && (dirty || ahead > 0)) {
+  const eligible = branch && base && branch !== base && status === "idle";
+  await waitFor(() => expect(slot.inspection.rpcCalls).toHaveLength(eligible ? 2 : 0));
+  if (eligible && !unavailable && lookup === "ready" && (dirty || ahead > 0)) {
     await slot.findByText("Merge → " + base);
   } else {
     await act(async () => {});
@@ -92,13 +108,17 @@ async function mount({
     dirty = hasChanges;
     await slot.behavior.experimental_invalidateRpc(null, "bb--git");
   }
-  return { slot, send, commands, updateGit };
+  async function failLookup() {
+    lookup = "failed";
+    await slot.behavior.experimental_invalidateRpc(null);
+  }
+  return { slot, send, commands, updateGit, failLookup };
 }
 
 it.each([
   ["codex", "$merge", "main"],
   ["claude-code", "/merge", "release"],
-])("starts one %s turn with the project skill and the default branch", async (provider, command, base) => {
+])("sends only the project skill call from %s", async (provider, command, base) => {
   const { slot, send, commands } = await mount({ provider, base });
   expect(commands).toHaveBeenCalledWith(
     expect.objectContaining({
@@ -122,7 +142,7 @@ it.each([
     input: [
       {
         type: "text",
-        text: expect.stringContaining(command + " Run"),
+        text: command,
         mentions: [
           {
             start: 0,
@@ -139,14 +159,7 @@ it.each([
       },
     ],
   });
-  expect(send).toHaveBeenCalledWith(
-    expect.objectContaining({
-      input: [
-        expect.objectContaining({ text: expect.stringContaining(`Merge "task" into the local "${base}"`) }),
-      ],
-    })
-  );
-  expect(slot.inspection.sdkCalls.map((call) => call.method)).toEqual(["projects.commands", "threads.send"]);
+  expect(slot.inspection.sdkCalls.map((call) => call.method)).toEqual(["threads.send"]);
 });
 
 it.each([false, true])("follows commits and hides after merge (card=%s)", async (card) => {
@@ -159,11 +172,20 @@ it.each([false, true])("follows commits and hides after merge (card=%s)", async 
   await waitFor(() => expect(slot.queryByLabelText("Commit changes first")).toBeNull());
   await updateGit(0);
   await waitFor(() => expect(slot.container.textContent).toBe(""));
-  expect(slot.inspection.rpcCalls).toHaveLength(4);
+  // One skill lookup; Git refreshes three more times.
+  expect(slot.inspection.rpcCalls).toHaveLength(5);
   expect(send).not.toHaveBeenCalled();
 });
 
-it.each([{ unavailable: true }, { status: "active" }, { ahead: 0 }, { card: true, ahead: 0 }])(
+it.each([
+  { unavailable: true },
+  { status: "active" },
+  { ahead: 0 },
+  { card: true, ahead: 0 },
+  { lookup: "pending" as const },
+  { lookup: "failed" as const },
+  { lookup: "failed" as const, dirty: true, card: true },
+])(
   "hides the action when it cannot run %o",
   async (options) => {
     const { slot, send } = await mount(options);
@@ -173,7 +195,7 @@ it.each([{ unavailable: true }, { status: "active" }, { ahead: 0 }, { card: true
   }
 );
 
-it.each([0, 2])("marks the commit step with %i commits ahead", async (ahead) => {
+it.each([0, 2])("marks uncommitted changes but still sends only the skill with %i commits ahead", async (ahead) => {
   const { slot, send } = await mount({
     ahead,
     dirty: true,
@@ -182,13 +204,13 @@ it.each([0, 2])("marks the commit step with %i commits ahead", async (ahead) => 
   });
   const button = slot.getByRole("button");
   expect(slot.getByLabelText("Commit changes first")).toBeTruthy();
-  expect(button.title).toContain("Commit changes and merge");
+  expect(button.title).toBe("Uncommitted changes. Run project skill integrate");
   fireEvent.click(button);
   expect(send).toHaveBeenCalledWith(
     expect.objectContaining({
       input: [
         expect.objectContaining({
-          text: expect.stringMatching(/^\$integrate .*commit step/),
+          text: "$integrate",
           mentions: [
             expect.objectContaining({
               end: "$integrate".length,
@@ -201,8 +223,31 @@ it.each([0, 2])("marks the commit step with %i commits ahead", async (ahead) => 
   );
 });
 
-it("never substitutes merge for a missing configured skill", async () => {
-  const { slot } = await mount({ skillName: "integrate", registeredName: "merge" });
+it.each([
+  [{ skill: false, skillName: "merge" }, 'Merge the current branch "task" into the default branch "main".'],
+  [{ skillName: "integrate" }, 'Merge the current branch "task" into the default branch "main".'],
+  [
+    { skill: false, skillName: "merge", dirty: true, ahead: 0, base: "release" },
+    'Commit this thread\'s changes first, then merge the current branch "task" into the default branch "release".',
+  ],
+])("asks in plain text when the project lacks the skill %o", async (options, text) => {
+  const { slot, send } = await mount(options);
+  const button = slot.getByRole("button");
+  expect(button.title).toContain("No project skill " + options.skillName);
+  expect(button.title).toContain("plain text");
+  fireEvent.click(button);
+  expect(send).toHaveBeenCalledWith({
+    mode: "start",
+    threadId: "thread",
+    input: [{ type: "text", text, mentions: [] }],
+  });
+});
+
+it("hides the text request when a later skill lookup fails", async () => {
+  const { slot, failLookup } = await mount({ skill: false });
+  await failLookup();
+  await waitFor(() => expect(slot.inspection.rpcCalls).toHaveLength(3));
+  await act(async () => {});
   expect(slot.queryByRole("button")).toBeNull();
 });
 
@@ -224,7 +269,7 @@ it("shows the commit step in the wide pane too", async () => {
   expect(slot.getByLabelText("Commit changes first")).toBeTruthy();
 });
 
-it.each([{ branch: "main" }, { branch: "" }, { base: "" }, { skill: false }])(
+it.each([{ branch: "main" }, { branch: "" }, { base: "" }])(
   "hides in an ineligible context %o",
   async (options) => {
     const { slot } = await mount(options);
