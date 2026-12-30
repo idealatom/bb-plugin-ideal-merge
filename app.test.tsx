@@ -3,8 +3,8 @@ import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { cleanup, fireEvent, act, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { BbPluginApi, PluginRpcHandlers } from "@get-bb/plugin-sdk";
-import type { ExperimentalEnvironment, ExperimentalThread } from "@get-bb/plugin-sdk/app";
-import type { contract } from "./contracts";
+import type { ExperimentalEnvironment, ExperimentalThread, PluginSidebarThread } from "@get-bb/plugin-sdk/app";
+import type { contract, MergeState } from "./contracts";
 import register from "./server";
 
 afterEach(cleanup);
@@ -56,8 +56,13 @@ async function mount({
   let server!: PluginRpcHandlers<typeof contract>;
   register({
     settings: { define: vi.fn() },
-    rpc: { register: (_: unknown, handlers: typeof server) => (server = handlers) },
-    sdk: { projects: { commands } },
+    rpc: {
+      register: (_: unknown, handlers: typeof server) => (server = handlers),
+      experimental_whileWatched: vi.fn(),
+    },
+    sdk: { projects: { commands }, subscribe: vi.fn() },
+    hosts: { experimental_client: vi.fn() },
+    onDispose: vi.fn(),
   } as unknown as BbPluginApi);
 
   function Banner() {
@@ -276,3 +281,48 @@ it.each([{ branch: "main" }, { branch: "" }, { base: "" }])(
     expect(slot.queryByRole("button")).toBeNull();
   }
 );
+
+it.each<[Partial<MergeState> | null, string[]]>([
+  [{ merged: true }, ["Merged into main"]],
+  [{ ahead: 1 }, ["1 commit not in main"]],
+  [{ dirty: true }, ["Uncommitted changes"]],
+  [{ dirty: true, ahead: 3 }, ["Uncommitted changes, 3 commits not in main"]],
+  // A branch without its own work, and an environment without a branch to merge.
+  [{}, []],
+  [null, []],
+])("shows %o in the sidebar as icon %o", async (state, labels) => {
+  const app = await loadPluginApp(() => import("./app"));
+  const { useData, component: Badge } = app.threadRowMetadata[0]!;
+  const thread = { environment: { id: "repo" } } as PluginSidebarThread;
+  const threads = [thread, thread, { environment: null } as PluginSidebarThread];
+  const slot = renderSlot(
+    { component: () => <Badge thread={thread} data={useData!({ threads })} /> },
+    {},
+    {
+      rpc: {
+        mergeStates: () => ({
+          repo: state && { base: "main", dirty: false, ahead: 0, merged: false, ...state },
+        }),
+      },
+    }
+  );
+  await waitFor(() => expect(slot.inspection.rpcCalls).toEqual([{ method: "mergeStates", input: { keys: ["repo"] } }]));
+  await waitFor(() => {
+    const icons = Array.from(slot.container.querySelectorAll("[data-merge-state]"));
+    expect(icons.map((el) => el.getAttribute("aria-label"))).toEqual(labels);
+  });
+  expect(slot.container.textContent).toBe("");
+});
+
+it("removes its sidebar styles when the plugin stops", async () => {
+  const app = await loadPluginApp(() => import("./app"));
+  const styles = document.head.querySelectorAll("style").length;
+  const dispose = await app.contentScripts[0]!.mount({
+    pluginId: "ideal-merge",
+    generation: 1,
+    signal: new AbortController().signal,
+  });
+  expect(document.head.querySelectorAll("style")).toHaveLength(styles + 1);
+  await dispose!();
+  expect(document.head.querySelectorAll("style")).toHaveLength(styles);
+});

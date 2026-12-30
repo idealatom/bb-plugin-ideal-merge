@@ -6,4 +6,6 @@ The button names the default branch and starts a turn in the current thread. It 
 
 The commit icon **─○─** means there are uncommitted changes. The button stays hidden when there is nothing to merge, the agent is busy or bb cannot check the project's skills.
 
+An icon beside each thread title in the sidebar shows whether its branch has uncommitted changes, is not merged yet, or is merged. Turn on **Organize → Rows → Metadata** to see it.
+
 Choose the project skill under **Merge skill** in the plugin settings. The default is **merge**.

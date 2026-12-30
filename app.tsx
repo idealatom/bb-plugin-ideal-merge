@@ -1,6 +1,4 @@
 import { useState } from "react";
-import { defineRpcContract } from "@get-bb/plugin-sdk";
-import { z } from "zod";
 import {
   definePluginApp,
   experimental_Icon as Icon,
@@ -8,29 +6,16 @@ import {
   experimental_ThreadContextCardRow as CardRow,
   experimental_showErrorToast as showError,
   experimental_useEnvironment as useEnvironment,
+  experimental_useRpcKeyedQuery as useRpcKeyedQuery,
   experimental_useRpcQuery as useRpcQuery,
   experimental_useThread as useThread,
   useSdk,
   useSettings,
   type ExperimentalThreadContextSegmentInput as Context,
+  type ExperimentalThreadRowMetadataDataInput as RowsInput,
+  type ExperimentalThreadRowMetadataProps as RowProps,
 } from "@get-bb/plugin-sdk/app";
-import { contract } from "./contracts";
-
-const git = defineRpcContract({
-  workspaceStatus: {
-    input: z.object({ environmentId: z.string(), mergeBaseBranch: z.string() }),
-    output: z.object({
-      outcome: z.string(),
-      workspace: z
-        .object({
-          branch: z.object({ currentBranch: z.string().nullable() }),
-          workingTree: z.object({ hasUncommittedChanges: z.boolean() }),
-          mergeBase: z.object({ mergeBaseBranch: z.string(), aheadCount: z.number() }).nullable(),
-        })
-        .optional(),
-    }),
-  },
-});
+import { contract, git, type MergeState } from "./contracts";
 
 function useTarget({ projectId, threadId, environment }: Context) {
   const skill = useSettings().values?.skillName;
@@ -205,7 +190,124 @@ function Merge({ context, card = false }: { context: Context; card?: boolean }) 
   );
 }
 
+type MergeStates = Record<string, MergeState | null> | undefined;
+
+function useMergeStates({ threads }: RowsInput): MergeStates {
+  // Threads can share an environment.
+  const keys = [...new Set(threads.flatMap((thread) => thread.environment?.id ?? []))];
+  return useRpcKeyedQuery({ contract, method: "mergeStates", keys, enabled: keys.length > 0 }).data;
+}
+
+// A commit that is not made yet. bb's pencil already means a draft in the composer.
+function DashedCommitIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      className="size-3.5"
+      aria-hidden
+    >
+      <path d="M1 12h4m14 0h4" strokeLinecap="round" />
+      <circle
+        cx="12"
+        cy="12"
+        r="7"
+        pathLength="6"
+        strokeDasharray="0.68 0.32"
+        strokeDashoffset="0.34"
+      />
+    </svg>
+  );
+}
+
+function MergeBadge({ thread, data }: RowProps<MergeStates>) {
+  const state = data?.[thread.environment?.id ?? ""];
+  if (!state) return null;
+  const { base, dirty, ahead, merged } = state;
+  if (!merged && !dirty && ahead === 0) return null;
+  const label = merged
+    ? "Merged into " + base
+    : [
+        dirty && "Uncommitted changes",
+        ahead > 0 && `${ahead} ${ahead === 1 ? "commit" : "commits"} not in ${base}`,
+      ]
+        .filter(Boolean)
+        .join(", ");
+  const color = merged ? "text-success" : dirty ? "text-warning-text" : "text-muted-foreground";
+  return (
+    <span
+      data-merge-state=""
+      role="img"
+      aria-label={label}
+      className={"flex h-4 shrink-0 items-center " + color}
+    >
+      {!merged && dirty ? (
+        <DashedCommitIcon />
+      ) : (
+        <Icon name={merged ? "GitMerge" : "GitBranch"} className="size-3.5" aria-hidden />
+      )}
+    </span>
+  );
+}
+
+// bb draws thread row metadata under the title and has no slot beside it. In the sidebar,
+// lift only this plugin's icon to the end of the title line; other plugins' items stay below.
+// Every :has() is tied to a row's attribute: a bare one is checked for each element bb adds.
+//
+// bb also keeps a slot at the row's end for its buttons and status dot. While the buttons show,
+// hide the icon. Otherwise shrink the slot to what is visible there, so the icon sits at the
+// edge or next to a status badge.
+const row = ".bb-sidebar-hover-actions-row";
+const showsButtons = ":is(:hover, :has(:focus-visible, [data-sidebar-hover-actions-open=true]))";
+const restingRow = `${row}:has([data-merge-state]):not(${showsButtons})`;
+const titleLineCss = `
+${row}${showsButtons} [data-merge-state] {
+  display: none;
+}
+${restingRow} a[data-sidebar-thread-id] + span {
+  padding-right: 24px;
+}
+a[data-sidebar-thread-id] ~ * > [data-thread-row-metadata]:has([data-merge-state]) {
+  overflow: clip visible;
+}
+a[data-sidebar-thread-id] ~ * > [data-thread-row-metadata] [data-merge-state] {
+  position: absolute;
+  right: 4px;
+  bottom: 100%;
+  margin-bottom: 1px;
+}
+${restingRow} [data-sidebar-thread-trailing] {
+  margin-left: -8px;
+}
+${restingRow} :has(> .bb-sidebar-hover-actions-fade) {
+  width: auto;
+}
+${restingRow} .bb-sidebar-hover-actions-fade {
+  position: static;
+  height: 100%;
+}
+${restingRow} [data-sidebar-thread-trailing-indicator] {
+  margin-inline: 6px;
+}`;
+
 export default definePluginApp((app) => {
+  app.contentScripts.register({
+    id: "title-line",
+    mount() {
+      const style = document.createElement("style");
+      style.textContent = titleLineCss;
+      document.head.append(style);
+      return () => style.remove();
+    },
+  });
+  app.slots.experimental_threadRowMetadata<MergeStates>({
+    id: "merge-state",
+    order: 20,
+    useData: useMergeStates,
+    component: MergeBadge,
+  });
   app.slots.experimental_threadContextItem({
     id: "merge",
     title: "Merge",
