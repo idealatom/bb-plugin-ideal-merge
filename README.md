@@ -35,6 +35,8 @@ The button only appears when the agent is idle, bb has confirmed whether the pro
 
 ### Merge state in the sidebar
 
+![A bb sidebar with five threads: one with an orange dashed commit icon, two with a green merge icon, one with a gray branch icon, and one on main without an icon](screenshots/sidebar.jpg)
+
 An icon at the right end of each thread's row shows what is left to do with its branch. It hides while you hover over the row and bb shows its buttons there.
 
 - **Orange dashed commit**: the folder has uncommitted changes.

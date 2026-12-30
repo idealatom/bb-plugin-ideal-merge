@@ -24,7 +24,7 @@
   },
   "bbMarketplace": {
     "category": "code-and-reviews",
-    "screenshots": ["./screenshots/project-skill.jpg", "./screenshots/no-skill.jpg"]
+    "screenshots": ["./screenshots/sidebar.jpg", "./screenshots/project-skill.jpg", "./screenshots/no-skill.jpg"]
   },
   "scripts": {
     "build": "bb plugin build",
