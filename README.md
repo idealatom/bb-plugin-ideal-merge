@@ -35,17 +35,17 @@ The button only appears when the agent is idle, bb has confirmed whether the pro
 
 ### Merge state in the sidebar
 
-![A bb sidebar with five threads: one with an orange dashed commit icon, two with a green merge icon, one with a gray branch icon, and one on main without an icon](screenshots/sidebar.jpg)
+![A bb sidebar with five threads: one with an orange ring with a dot, one with a gray branch icon, two with a green merge icon, and one on main without an icon](screenshots/sidebar.jpg)
 
 An icon at the right end of each thread's row shows what is left to do with its branch. It hides while you hover over the row and bb shows its buttons there.
 
-- **Orange dashed commit**: the folder has uncommitted changes.
+- **Orange ring with a dot**: the folder has uncommitted changes.
 - **Gray branch**: some commits are not in the default branch yet.
 - **Green merge**: nothing left to do, the branch's commits are in the default branch, including after a squash merge.
 
 Turn the icons on with **Organize → Rows → Metadata** in the sidebar, or run `bb thread-list prefs set showRowMetadata true`.
 
-Like the button, the icons compare with the *local* default branch. A thread on the default branch, or on a branch that never had its own commits, shows nothing. Neither does a branch whose latest commits were dropped with `git reset`, so the green merge icon never stands for lost work. The icons update within about a second of a change.
+Like the button, the icons compare with the *local* default branch. A thread on the default branch, or on a branch that never had its own commits, shows nothing. Neither does a branch whose latest commits were dropped with `git reset` or `git rebase`, so the green merge icon never stands for lost work. A merged branch that you later rebase onto the default branch looks the same in Git and loses its icon too. The icons update within about a second of a change.
 
 Git status can't tell a merged branch from an empty one, so the plugin also reads the branch's reflog. Git deletes old reflog entries (after 90 days by default), and then the green merge icon disappears.
 

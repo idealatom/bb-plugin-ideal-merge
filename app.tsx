@@ -199,7 +199,7 @@ function useMergeStates({ threads }: RowsInput): MergeStates {
 }
 
 // A commit that is not made yet. bb's pencil already means a draft in the composer.
-function DashedCommitIcon() {
+function UncommittedIcon() {
   return (
     <svg
       viewBox="0 0 24 24"
@@ -209,15 +209,8 @@ function DashedCommitIcon() {
       className="size-3.5"
       aria-hidden
     >
-      <path d="M1 12h4m14 0h4" strokeLinecap="round" />
-      <circle
-        cx="12"
-        cy="12"
-        r="7"
-        pathLength="6"
-        strokeDasharray="0.68 0.32"
-        strokeDashoffset="0.34"
-      />
+      <circle cx="12" cy="12" r="8" />
+      <circle cx="12" cy="12" r="3" fill="currentColor" stroke="none" />
     </svg>
   );
 }
@@ -244,7 +237,7 @@ function MergeBadge({ thread, data }: RowProps<MergeStates>) {
       className={"flex h-4 shrink-0 items-center " + color}
     >
       {!merged && dirty ? (
-        <DashedCommitIcon />
+        <UncommittedIcon />
       ) : (
         <Icon name={merged ? "GitMerge" : "GitBranch"} className="size-3.5" aria-hidden />
       )}
