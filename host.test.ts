@@ -43,14 +43,15 @@ it("ignores a branch without its own commits, even after it catches up with main
   expect(await hasOwnCommits()).toBe(false);
 });
 
-it("recognizes work through a merge, a rebase and a stash", async () => {
+it("recognizes work through a rebase, a merge and a stash", async () => {
   commit();
-  git("checkout", "-q", "main");
-  git("merge", "-q", "--no-ff", "--no-edit", "task");
-  git("checkout", "-q", "task");
   expect(await hasOwnCommits()).toBe(true);
   advanceMain();
   git("rebase", "-q", "main");
+  expect(await hasOwnCommits()).toBe(true);
+  git("checkout", "-q", "main");
+  git("merge", "-q", "--no-ff", "--no-edit", "task");
+  git("checkout", "-q", "task");
   writeFileSync(join(path, "file-0"), "changed");
   git("stash", "-q");
   expect(await hasOwnCommits()).toBe(true);
@@ -69,8 +70,15 @@ it("reads both commits and whether anything is uncommitted", async () => {
   expect(await readBranch("missing")).toBeNull();
 });
 
-it("does not call thrown-away work merged", async () => {
+it.each([
+  ["reset", "-q", "--hard", "main"],
+  ["rebase", "-q", "--onto", "main", "HEAD", "task"],
+  ["-c", "sequence.editor=sed -i.bak s/^pick/drop/", "rebase", "-q", "-i", "main"],
+])("does not call work thrown away with git %s %s %s merged", async (...args) => {
   commit();
-  git("reset", "-q", "--hard", "main");
+  git(...args);
+  expect(tip("task")).toBe(tip("main"));
   expect(await hasOwnCommits()).toBe(false);
+  commit();
+  expect(await hasOwnCommits()).toBe(true);
 });
